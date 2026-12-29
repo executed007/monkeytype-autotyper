@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Monkeytype Auto-Typer
 // @namespace    monkeytype
-// @version      1.1
+// @version      1.2
 // @description  Tampermonkey auto-typing script for Monkeytype with human-like keystroke timing.
 // @author       executed
 // @license      MIT
@@ -11,15 +11,38 @@
 // ==/UserScript==
 
 (() => {
-  const TARGET_WPM = 200;
-  const CALIBRATION = 1.15;
-  const ERROR_RATE = 0;
-  const THINK_CHANCE = 0.04;
-  const HOLD_MEAN = 55;
-  const HOLD_SD = 12;
-  const PAUSE_MEAN = 160;
-  const PAUSE_SD = 60;
-  const MS_PER_CHAR = 60000 / (TARGET_WPM * CALIBRATION * 5);
+  const DEFAULT_SETTINGS = {
+    targetWpm: 200,
+    calibration: 1.15,
+    errorRate: 0,
+    thinkChance: 0.04,
+    holdMean: 55,
+    holdSd: 12,
+    pauseMean:160,
+    pauseSd: 60
+  };
+
+  let settings = { ...DEFAULT_SETTINGS };
+  try {
+    const raw = localStorage.getItem('mtat_settings');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        for (const key of Object.keys(DEFAULT_SETTINGS)) {
+          const v = parseFloat(parsed[key]);
+          if (Number.isFinite(v)) settings[key] = v;
+        }
+      }
+    }
+  } catch (_) {}
+
+  function saveSettings() {
+    try { localStorage.setItem('mtat_settings', JSON.stringify(settings)); } catch (_) {}
+  }
+
+  function msPerChar() {
+    return 60000 / (settings.targetWpm * settings.calibration * 5);
+  }
 
   const sleep = ms => new Promise(r => setTimeout(r, Math.max(0, ms)));
   const isDone = l => l.classList.contains('correct') || l.classList.contains('incorrect');
@@ -47,8 +70,6 @@
     CODES[ch] || (/[a-z]/i.test(ch) ? 'Key' + ch.toUpperCase() : /[0-9]/.test(ch) ? 'Digit' + ch : 'NoCode');
 
   // ---- Mode & state ----
-  // mode: 'manual' -> enabled starts false, user controls via Alt+S
-  //       'auto'   -> enabled starts true, script types automatically
   let mode = 'manual';
   try {
     const stored = localStorage.getItem('mtat_mode');
@@ -95,17 +116,17 @@
   }
 
   function holdDuration() {
-    return Math.max(25, gauss(HOLD_MEAN, HOLD_SD));
+    return Math.max(25, gauss(settings.holdMean, settings.holdSd));
   }
 
   function spacingDelay(prevChar, nextChar) {
-    const base = Math.max(8, MS_PER_CHAR - HOLD_MEAN);
+    const base = Math.max(8, msPerChar() - settings.holdMean);
     let delay = gauss(base, base * 0.4);
     if (nextChar === ' ' || /[.,;:!?'"\-]/.test(prevChar || '')) delay *= 1.25;
     if (prevChar && nextChar &&
         /th|he|in|er|an|re|on|at|en|nd|ti|es|or|te|of|ed|is|it|al|ar|st|to|nt|ng|se|ha|as|ou|io|le|ve|co|me|de|hi|ri|ro|ic|ne|ea|ra|ce|li|ch|ll|be|ma|si|om|ur/
           .test(prevChar + nextChar)) delay *= 0.8;
-    if (Math.random() < THINK_CHANCE) delay += Math.max(40, gauss(PAUSE_MEAN, PAUSE_SD));
+    if (Math.random() < settings.thinkChance) delay += Math.max(40, gauss(settings.pauseMean, settings.pauseSd));
     return Math.max(8, delay);
   }
 
@@ -161,7 +182,7 @@
 
   async function typeChar(ch, lastChar) {
     if (!enabled) return;
-    if (Math.random() < ERROR_RATE && /[a-z]/i.test(ch)) {
+    if (Math.random() < settings.errorRate && /[a-z]/i.test(ch)) {
       await press(typoFor(ch), lastChar);
       await sleep(Math.max(40, gauss(90, 30)));
       await press('Backspace', null);
@@ -196,6 +217,9 @@
   // ---- UI ----
   function paint() {
     if (!panel) return;
+
+    const header = panel.querySelector('.mtat-header');
+    if (header) header.textContent = `Auto-Typer · ${settings.targetWpm} WPM`;
 
     const status = panel.querySelector('.mtat-status');
     if (status) {
@@ -232,6 +256,91 @@
     setEnabled(mode === 'auto');
   }
 
+  function buildSettingRow(label, key, min, max, step) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px';
+
+    const lbl = document.createElement('span');
+    lbl.textContent = label;
+    lbl.style.opacity = '.7';
+    row.appendChild(lbl);
+
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.dataset.key = key;
+    input.value = settings[key];
+    input.min = min;
+    input.max = max;
+    input.step = step;
+    input.style.cssText =
+      'width:70px;padding:3px 6px;border-radius:4px;border:1px solid #444;' +
+      'background:#111;color:#eee;font:inherit;font-size:10px;text-align:right';
+    input.addEventListener('change', () => {
+      const v = parseFloat(input.value);
+      if (Number.isFinite(v)) {
+        settings[key] = Math.max(min, Math.min(max, v));
+        saveSettings();
+        paint();
+      }
+      input.value = settings[key];
+    });
+    row.appendChild(input);
+
+    return row;
+  }
+
+  function buildSettingsSection() {
+    const box = document.createElement('details');
+    box.style.cssText = 'margin-top:4px;font-size:11px';
+
+    const summary = document.createElement('summary');
+    summary.textContent = 'Settings';
+    summary.style.cssText = 'cursor:pointer;padding:4px 0;opacity:.85;user-select:none';
+    box.appendChild(summary);
+
+    const body = document.createElement('div');
+    body.style.cssText =
+      'display:flex;flex-direction:column;gap:4px;padding-top:6px;border-top:1px solid #333';
+    box.appendChild(body);
+
+    const rows = [
+      ['WPM',          'targetWpm',   20,  500,  5],
+      ['Calibration',  'calibration', 0.5, 3,    0.05],
+      ['Error rate',   'errorRate',   0,   1,    0.05],
+      ['Think chance', 'thinkChance', 0,   1,    0.01],
+      ['Hold mean',    'holdMean',    20,  200,  5],
+      ['Hold SD',      'holdSd',      0,   100,  1],
+      ['Pause mean',   'pauseMean',   50,  1000, 10],
+      ['Pause SD',     'pauseSd',     0,   500,  5]
+    ];
+    for (const [label, key, min, max, step] of rows) {
+      body.appendChild(buildSettingRow(label, key, min, max, step));
+    }
+
+    const resetBtn = document.createElement('button');
+    resetBtn.textContent = 'Reset defaults';
+    resetBtn.style.cssText =
+      'margin-top:6px;border:none;padding:5px 8px;border-radius:4px;cursor:pointer;' +
+      'font:inherit;font-size:10px;background:#2a2a2a;color:#ddd';
+    resetBtn.addEventListener('click', () => {
+      settings = { ...DEFAULT_SETTINGS };
+      saveSettings();
+      panel.querySelectorAll('input[data-key]').forEach(inp => {
+        const k = inp.dataset.key;
+        if (k in settings) inp.value = settings[k];
+      });
+      paint();
+    });
+    body.appendChild(resetBtn);
+
+    const warn = document.createElement('div');
+    warn.textContent = '⚠ WPM >130 on tests <120s may trigger Monkeytype key-timing bot check';
+    warn.style.cssText = 'font-size:10px;opacity:.6;padding-top:4px;line-height:1.3';
+    body.appendChild(warn);
+
+    return box;
+  }
+
   function mount() {
     if (panel && panel.isConnected) return;
 
@@ -242,11 +351,11 @@
       'padding:10px;font:600 12px/1.2 system-ui,sans-serif;' +
       'color:#eee;box-shadow:0 4px 16px rgba(0,0,0,.5);' +
       'display:flex;flex-direction:column;gap:8px;' +
-      'min-width:150px;user-select:none';
+      'min-width:210px;user-select:none';
 
     const header = document.createElement('div');
-    header.textContent = 'Auto-Typer';
-    header.style.cssText = 'font-size:10px;opacity:.5;text-transform:uppercase;letter-spacing:.5px';
+    header.className = 'mtat-header';
+    header.style.cssText = 'font-size:10px;opacity:.7;letter-spacing:.5px';
     panel.appendChild(header);
 
     const modeRow = document.createElement('div');
@@ -288,13 +397,15 @@
     const toggleBtn = document.createElement('button');
     toggleBtn.className = 'mtat-toggle';
     toggleBtn.textContent = 'Toggle (Alt+S)';
-    toggleBtn.style.cssText = 'border:none;padding:6px 10px;border-radius:5px;cursor:pointer;font:inherit;font-size:11px;background:#2a2a2a;color:#ddd';
+    toggleBtn.style.cssText =
+      'border:none;padding:6px 10px;border-radius:5px;cursor:pointer;font:inherit;' +
+      'font-size:11px;background:#2a2a2a;color:#ddd';
     toggleBtn.addEventListener('click', () => setEnabled(!enabled));
     panel.appendChild(toggleBtn);
 
-    // Keep focus on the input when clicking inside the panel.
-    panel.addEventListener('mousedown', e => e.preventDefault());
+    panel.appendChild(buildSettingsSection());
 
+    panel.addEventListener('mousedown', e => e.preventDefault());
     document.body.appendChild(panel);
     paint();
   }
@@ -309,7 +420,15 @@
     toggle: () => setEnabled(!enabled),
     setMode,
     getMode: () => mode,
-    isRunning: () => enabled
+    isRunning: () => enabled,
+    getSettings: () => ({ ...settings }),
+    setSetting: (k, v) => {
+      if (k in DEFAULT_SETTINGS && Number.isFinite(parseFloat(v))) {
+        settings[k] = parseFloat(v);
+        saveSettings();
+        paint();
+      }
+    }
   };
 
   document.addEventListener('keydown', e => {
