@@ -1,14 +1,15 @@
 // ==UserScript==
 // @name         Monkeytype Auto-Typer
 // @namespace    monkeytype
-// @version      1.0
+// @version      1.1
 // @description  Tampermonkey auto-typing script for Monkeytype with human-like keystroke timing.
 // @author       executed
+// @license      MIT
 // @match        https://monkeytype.com/*
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
-let enabled = false;
+
 (() => {
   const TARGET_WPM = 200;
   const CALIBRATION = 1.15;
@@ -45,9 +46,21 @@ let enabled = false;
   const codeFor = ch =>
     CODES[ch] || (/[a-z]/i.test(ch) ? 'Key' + ch.toUpperCase() : /[0-9]/.test(ch) ? 'Digit' + ch : 'NoCode');
 
-  let enabled = true;
+  // ---- Mode & state ----
+  // mode: 'manual' -> enabled starts false, user controls via Alt+S
+  //       'auto'   -> enabled starts true, script types automatically
+  let mode = 'manual';
+  try {
+    const stored = localStorage.getItem('mtat_mode');
+    if (stored === 'manual' || stored === 'auto') mode = stored;
+  } catch (_) {}
+  let enabled = (mode === 'auto');
   let el = null;
-  let btn = null;
+  let panel = null;
+
+  function saveMode() {
+    try { localStorage.setItem('mtat_mode', mode); } catch (_) {}
+  }
 
   function findInput() {
     const sels = ['#wordsInput', 'textarea#wordsInput', '.words-input', 'textarea', 'input'];
@@ -180,11 +193,27 @@ let enabled = false;
     }
   }
 
+  // ---- UI ----
   function paint() {
-    if (!btn) return;
-    btn.textContent = 'Auto: ' + (enabled ? 'ON' : 'OFF');
-    btn.style.background = enabled ? '#e2b714' : '#333';
-    btn.style.color = enabled ? '#111' : '#eee';
+    if (!panel) return;
+
+    const status = panel.querySelector('.mtat-status');
+    if (status) {
+      status.textContent = enabled ? 'ON' : 'OFF';
+      status.style.background = enabled ? '#e2b714' : '#444';
+      status.style.color = enabled ? '#111' : '#ddd';
+    }
+
+    const mBtn = panel.querySelector('.mtat-m');
+    const aBtn = panel.querySelector('.mtat-a');
+    if (mBtn) {
+      mBtn.style.background = mode === 'manual' ? '#e2b714' : '#2a2a2a';
+      mBtn.style.color = mode === 'manual' ? '#111' : '#ddd';
+    }
+    if (aBtn) {
+      aBtn.style.background = mode === 'auto' ? '#e2b714' : '#2a2a2a';
+      aBtn.style.color = mode === 'auto' ? '#111' : '#ddd';
+    }
   }
 
   function setEnabled(v) {
@@ -196,34 +225,100 @@ let enabled = false;
     }
   }
 
+  function setMode(m) {
+    if (m !== 'manual' && m !== 'auto') return;
+    mode = m;
+    saveMode();
+    setEnabled(mode === 'auto');
+  }
+
   function mount() {
-    btn = document.createElement('div');
-    btn.style.cssText = 'position:fixed;right:14px;bottom:14px;z-index:99999;' +
-      'padding:9px 13px;border-radius:9px;font:600 13px/1 system-ui,sans-serif;' +
-      'cursor:pointer;user-select:none;box-shadow:0 2px 10px rgba(0,0,0,.35)';
-    btn.addEventListener('mousedown', e => e.preventDefault());
-    btn.addEventListener('click', () => setEnabled(!enabled));
-    document.body.appendChild(btn);
+    if (panel && panel.isConnected) return;
+
+    panel = document.createElement('div');
+    panel.style.cssText =
+      'position:fixed;right:14px;bottom:14px;z-index:99999;' +
+      'background:#1a1a1a;border:1px solid #333;border-radius:10px;' +
+      'padding:10px;font:600 12px/1.2 system-ui,sans-serif;' +
+      'color:#eee;box-shadow:0 4px 16px rgba(0,0,0,.5);' +
+      'display:flex;flex-direction:column;gap:8px;' +
+      'min-width:150px;user-select:none';
+
+    const header = document.createElement('div');
+    header.textContent = 'Auto-Typer';
+    header.style.cssText = 'font-size:10px;opacity:.5;text-transform:uppercase;letter-spacing:.5px';
+    panel.appendChild(header);
+
+    const modeRow = document.createElement('div');
+    modeRow.style.cssText = 'display:flex;gap:4px';
+
+    const mBtn = document.createElement('button');
+    mBtn.className = 'mtat-m';
+    mBtn.textContent = 'Manual';
+    mBtn.title = 'Manual: press Alt+S to start/stop';
+    mBtn.style.cssText = 'flex:1;border:none;padding:5px 8px;border-radius:5px;cursor:pointer;font:inherit;font-size:11px';
+    mBtn.addEventListener('click', () => setMode('manual'));
+    modeRow.appendChild(mBtn);
+
+    const aBtn = document.createElement('button');
+    aBtn.className = 'mtat-a';
+    aBtn.textContent = 'Auto';
+    aBtn.title = 'Auto: types automatically';
+    aBtn.style.cssText = 'flex:1;border:none;padding:5px 8px;border-radius:5px;cursor:pointer;font:inherit;font-size:11px';
+    aBtn.addEventListener('click', () => setMode('auto'));
+    modeRow.appendChild(aBtn);
+
+    panel.appendChild(modeRow);
+
+    const statusRow = document.createElement('div');
+    statusRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px';
+
+    const label = document.createElement('span');
+    label.textContent = 'Status';
+    label.style.opacity = '.7';
+    statusRow.appendChild(label);
+
+    const status = document.createElement('span');
+    status.className = 'mtat-status';
+    status.style.cssText = 'padding:2px 8px;border-radius:4px;font-size:10px;font-weight:700';
+    statusRow.appendChild(status);
+
+    panel.appendChild(statusRow);
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.className = 'mtat-toggle';
+    toggleBtn.textContent = 'Toggle (Alt+S)';
+    toggleBtn.style.cssText = 'border:none;padding:6px 10px;border-radius:5px;cursor:pointer;font:inherit;font-size:11px;background:#2a2a2a;color:#ddd';
+    toggleBtn.addEventListener('click', () => setEnabled(!enabled));
+    panel.appendChild(toggleBtn);
+
+    // Keep focus on the input when clicking inside the panel.
+    panel.addEventListener('mousedown', e => e.preventDefault());
+
+    document.body.appendChild(panel);
     paint();
   }
 
   setInterval(() => {
-    if (document.body && (!btn || !btn.isConnected)) mount();
+    if (document.body && (!panel || !panel.isConnected)) mount();
   }, 500);
 
   window.autoTyper = {
     start: () => setEnabled(true),
     stop: () => setEnabled(false),
-    toggle: () => setEnabled(!enabled)
+    toggle: () => setEnabled(!enabled),
+    setMode,
+    getMode: () => mode,
+    isRunning: () => enabled
   };
 
   document.addEventListener('keydown', e => {
-  if (e.altKey && e.code === 'KeyS') {
-    e.preventDefault();
-    e.stopPropagation();
-    setEnabled(!enabled);
-  }
-}, true);
+    if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && e.code === 'KeyS') {
+      e.preventDefault();
+      e.stopPropagation();
+      setEnabled(!enabled);
+    }
+  }, true);
 
   run();
 })();
