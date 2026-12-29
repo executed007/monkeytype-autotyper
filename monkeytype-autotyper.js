@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Monkeytype Auto-Typer
 // @namespace    monkeytype
-// @version      1.3
+// @version      1.5
 // @description  Tampermonkey auto-typing script for Monkeytype with human-like keystroke timing.
 // @author       executed
 // @license      MIT
@@ -14,13 +14,31 @@
   const DEFAULT_SETTINGS = {
     targetWpm: 200,
     overheadMs: 8,
-    errorRate: 0,
+    accuracySimEnabled: false,
     thinkChance: 0.04,
     holdMean: 55,
     holdSd: 12,
     pauseMean: 160,
     pauseSd: 60
   };
+
+  const CLAMPS = {
+    targetWpm:   [20,  500],
+    overheadMs:  [0,   30],
+    thinkChance: [0,   1],
+    holdMean:    [20,  200],
+    holdSd:      [0,   100],
+    pauseMean:   [50,  1000],
+    pauseSd:     [0,   500]
+  };
+
+  function clampSetting(key, value) {
+    const bounds = CLAMPS[key];
+    if (!bounds) return null;
+    const v = parseFloat(value);
+    if (!Number.isFinite(v)) return null;
+    return Math.max(bounds[0], Math.min(bounds[1], v));
+  }
 
   let settings = { ...DEFAULT_SETTINGS };
   try {
@@ -29,8 +47,15 @@
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
         for (const key of Object.keys(DEFAULT_SETTINGS)) {
-          const v = parseFloat(parsed[key]);
-          if (Number.isFinite(v)) settings[key] = v;
+          if (typeof DEFAULT_SETTINGS[key] === 'boolean') {
+            if (typeof parsed[key] === 'boolean') settings[key] = parsed[key];
+          } else {
+            const c = clampSetting(key, parsed[key]);
+            if (c !== null) settings[key] = c;
+          }
+        }
+        if (typeof parsed.accuracy === 'number' && typeof parsed.accuracySimEnabled !== 'boolean') {
+          settings.accuracySimEnabled = parsed.accuracy < 100;
         }
       }
     }
@@ -40,14 +65,29 @@
     try { localStorage.setItem('mtat_settings', JSON.stringify(settings)); } catch (_) {}
   }
 
-  // Per-character sleep budget. Derived from target WPM minus expected pause
-  // time and per-keystroke dispatch overhead. The await sleep() in press()
-  // sleeps for `budget` per char total (hold + gap), so on average the char
-  // time lands at targetWpm.
   function charBudget() {
     const target = 60000 / (settings.targetWpm * 5);
     const pauseContrib = settings.thinkChance * settings.pauseMean;
     return Math.max(15, target - settings.overheadMs - pauseContrib);
+  }
+
+  const TYPO_NATURAL_RATE = 0.010;
+  const TYPO_MAX_STREAK = 80;
+  let charsSinceLastTypo = 0;
+
+  function shouldDoTypo(ch) {
+    if (!settings.accuracySimEnabled) return false;
+    if (!/[a-z]/i.test(ch)) return false;
+    charsSinceLastTypo++;
+    if (charsSinceLastTypo >= TYPO_MAX_STREAK) {
+      charsSinceLastTypo = 0;
+      return true;
+    }
+    if (Math.random() < TYPO_NATURAL_RATE) {
+      charsSinceLastTypo = 0;
+      return true;
+    }
+    return false;
   }
 
   const sleep = ms => new Promise(r => setTimeout(r, Math.max(0, ms)));
@@ -75,7 +115,6 @@
   const codeFor = ch =>
     CODES[ch] || (/[a-z]/i.test(ch) ? 'Key' + ch.toUpperCase() : /[0-9]/.test(ch) ? 'Digit' + ch : 'NoCode');
 
-  // ---- Mode & state ----
   let mode = 'manual';
   try {
     const stored = localStorage.getItem('mtat_mode');
@@ -192,7 +231,7 @@
 
   async function typeChar(ch, lastChar) {
     if (!enabled) return;
-    if (Math.random() < settings.errorRate && /[a-z]/i.test(ch)) {
+    if (shouldDoTypo(ch)) {
       await press(typoFor(ch), lastChar);
       await sleep(Math.max(40, gauss(90, 30)));
       await press('Backspace', null);
@@ -203,9 +242,9 @@
 
   async function run() {
     while (true) {
-      if (!enabled) { await sleep(100); continue; }
+      if (!enabled) { charsSinceLastTypo = 0; await sleep(100); continue; }
       const w = activeWord();
-      if (!w) { await sleep(120); continue; }
+      if (!w) { charsSinceLastTypo = 0; await sleep(120); continue; }
 
       const letters = lettersOf(w);
       let lastChar = null;
@@ -224,7 +263,6 @@
     }
   }
 
-  // ---- UI ----
   function paint() {
     if (!panel) return;
 
@@ -247,6 +285,13 @@
     if (aBtn) {
       aBtn.style.background = mode === 'auto' ? '#e2b714' : '#2a2a2a';
       aBtn.style.color = mode === 'auto' ? '#111' : '#ddd';
+    }
+
+    const mistakesBtn = panel.querySelector('.mtat-mistakes');
+    if (mistakesBtn) {
+      mistakesBtn.textContent = settings.accuracySimEnabled ? 'ON' : 'OFF';
+      mistakesBtn.style.background = settings.accuracySimEnabled ? '#e2b714' : '#2a2a2a';
+      mistakesBtn.style.color = settings.accuracySimEnabled ? '#111' : '#ddd';
     }
   }
 
@@ -286,9 +331,9 @@
       'width:70px;padding:3px 6px;border-radius:4px;border:1px solid #444;' +
       'background:#111;color:#eee;font:inherit;font-size:10px;text-align:right';
     input.addEventListener('change', () => {
-      const v = parseFloat(input.value);
-      if (Number.isFinite(v)) {
-        settings[key] = Math.max(min, Math.min(max, v));
+      const c = clampSetting(key, input.value);
+      if (c !== null) {
+        settings[key] = c;
         saveSettings();
         paint();
       }
@@ -316,7 +361,6 @@
     const rows = [
       ['WPM',           'targetWpm',   20,  500,  5],
       ['Overhead (ms)', 'overheadMs',  0,   30,   1],
-      ['Error rate',    'errorRate',   0,   1,    0.05],
       ['Think chance',  'thinkChance', 0,   1,    0.01],
       ['Hold max (ms)', 'holdMean',    20,  200,  5],
       ['Hold SD',       'holdSd',      0,   100,  1],
@@ -335,6 +379,7 @@
     resetBtn.addEventListener('click', () => {
       settings = { ...DEFAULT_SETTINGS };
       saveSettings();
+      charsSinceLastTypo = 0;
       panel.querySelectorAll('input[data-key]').forEach(inp => {
         const k = inp.dataset.key;
         if (k in settings) inp.value = settings[k];
@@ -404,6 +449,28 @@
 
     panel.appendChild(statusRow);
 
+    const mistakesRow = document.createElement('div');
+    mistakesRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px';
+
+    const mistakesLbl = document.createElement('span');
+    mistakesLbl.textContent = 'Simulate mistakes';
+    mistakesLbl.style.opacity = '.7';
+    mistakesRow.appendChild(mistakesLbl);
+
+    const mistakesBtn = document.createElement('button');
+    mistakesBtn.className = 'mtat-mistakes';
+    mistakesBtn.title = 'ON: ~97–98% accuracy. OFF: 100% (perfect typing).';
+    mistakesBtn.style.cssText = 'min-width:44px;border:none;padding:3px 8px;border-radius:4px;cursor:pointer;font:inherit;font-size:10px;font-weight:700';
+    mistakesBtn.addEventListener('click', () => {
+      settings.accuracySimEnabled = !settings.accuracySimEnabled;
+      charsSinceLastTypo = 0;
+      saveSettings();
+      paint();
+    });
+    mistakesRow.appendChild(mistakesBtn);
+
+    panel.appendChild(mistakesRow);
+
     const toggleBtn = document.createElement('button');
     toggleBtn.className = 'mtat-toggle';
     toggleBtn.textContent = 'Toggle (Alt+S)';
@@ -436,10 +503,19 @@
     isRunning: () => enabled,
     getSettings: () => ({ ...settings }),
     setSetting: (k, v) => {
-      if (k in DEFAULT_SETTINGS && Number.isFinite(parseFloat(v))) {
-        settings[k] = parseFloat(v);
+      if (!(k in DEFAULT_SETTINGS)) return;
+      if (typeof DEFAULT_SETTINGS[k] === 'boolean') {
+        settings[k] = Boolean(v);
+        if (k === 'accuracySimEnabled') charsSinceLastTypo = 0;
         saveSettings();
         paint();
+      } else {
+        const c = clampSetting(k, v);
+        if (c !== null) {
+          settings[k] = c;
+          saveSettings();
+          paint();
+        }
       }
     }
   };
