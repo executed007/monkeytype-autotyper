@@ -8,7 +8,7 @@
 // @run-at       document-idle
 // @grant        none
 // ==/UserScript==
-
+let enabled = false;
 (() => {
   const TARGET_WPM = 200;
   const CALIBRATION = 1.15;
@@ -216,6 +216,14 @@
     stop: () => setEnabled(false),
     toggle: () => setEnabled(!enabled)
   };
+
+  document.addEventListener('keydown', e => {
+  if (e.altKey && e.code === 'KeyS') {
+    e.preventDefault();
+    e.stopPropagation();
+    setEnabled(!enabled);
+  }
+}, true);
 
   run();
 })();
